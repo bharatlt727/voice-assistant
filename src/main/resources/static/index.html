@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Assistant</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 600px; margin: 40px auto; padding: 0 16px; }
+  select, button { padding: 12px 18px; border-radius: 8px; border: 1px solid #ccc; font-size: 16px; }
+  button { background: #0a58ca; color: #fff; border: 0; cursor: pointer; }
+  button.rec { background: #c62828; }
+  .box { border: 1px solid #ddd; border-radius: 8px; padding: 12px; margin-top: 16px; min-height: 24px; }
+  .label { color: #888; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>Voice Assistant</h1>
+<select id="lang">
+  <option value="en">English</option>
+  <option value="hi">Hindi</option>
+</select>
+<button id="btn">Start talking</button>
+<p id="status" class="label">Ready</p>
+<div class="label">You said</div><div id="heard" class="box"></div>
+<div class="label">Assistant</div><div id="reply" class="box"></div>
+<script>
+let ctx, stream, proc, src, chunks = [], recording = false;
+const btn = document.getElementById("btn");
+const statusEl = document.getElementById("status");
+
+function toWav(chunks, rate) {
+  let len = chunks.reduce((a, c) => a + c.length, 0);
+  const all = new Float32Array(len);
+  let o = 0;
+  for (const c of chunks) { all.set(c, o); o += c.length; }
+  const ratio = rate / 16000;
+  const n = Math.floor(len / ratio);
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio);
+    const b = Math.max(a + 1, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    for (let j = a; j < b && j < len; j++) sum += all[j];
+    const s = Math.max(-1, Math.min(1, sum / (b - a)));
+    pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2);
+  const v = new DataView(buf);
+  const w = (off, str) => { for (let i = 0; i < str.length; i++) v.setUint8(off + i, str.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, 16000, true); v.setUint32(28, 32000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, "data"); v.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+async function startRec() {
+  stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+  ctx = new AudioContext();
+  src = ctx.createMediaStreamSource(stream);
+  proc = ctx.createScriptProcessor(4096, 1, 1);
+  chunks = [];
+  proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+  src.connect(proc);
+  proc.connect(ctx.destination);
+}
+
+function stopRec() {
+  proc.disconnect(); src.disconnect();
+  stream.getTracks().forEach((t) => t.stop());
+  const rate = ctx.sampleRate;
+  ctx.close();
+  return toWav(chunks, rate);
+}
+
+function speak(text, lang) {
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = lang === "hi" ? "hi-IN" : "en-US";
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+
+btn.addEventListener("click", async () => {
+  const lang = document.getElementById("lang").value;
+  if (!recording) {
+    try { await startRec(); } catch (e) { statusEl.textContent = "Microphone blocked. Allow it in the address bar."; return; }
+    recording = true;
+    btn.textContent = "Stop and send";
+    btn.className = "rec";
+    statusEl.textContent = "Listening...";
+    return;
+  }
+  recording = false;
+  btn.textContent = "Start talking";
+  btn.className = "";
+  const wav = stopRec();
+  try {
+    statusEl.textContent = "Understanding...";
+    const sttRes = await fetch("/stt?lang=" + lang, { method: "POST", headers: { "Content-Type": "audio/wav" }, body: wav });
+    const heard = (await sttRes.text()).trim();
+    document.getElementById("heard").textContent = heard || "(nothing heard)";
+    if (!heard) { statusEl.textContent = "Ready"; return; }
+    statusEl.textContent = "Thinking...";
+    const res = await fetch("/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: heard }) });
+    const data = await res.json();
+    const reply = data.reply || JSON.stringify(data);
+    document.getElementById("reply").textContent = reply;
+    speak(reply, lang);
+    statusEl.textContent = "Ready";
+  } catch (e) {
+    statusEl.textContent = "Error: " + e;
+  }
+});
+</script>
+</body>
+</html>

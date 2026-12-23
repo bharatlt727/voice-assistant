@@ -1,0 +1,79 @@
+{
+  "nodes": [
+    {
+      "parameters": { "httpMethod": "POST", "path": "agent", "responseMode": "responseNode", "options": {} },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 0],
+      "webhookId": "agent-local-0003"
+    },
+    {
+      "parameters": { "jsCode": "const msg = String(($json.body \u0026\u0026 $json.body.message) || \u0027\u0027).trim();\nconst m = msg.toLowerCase();\nconst hindi = /[\\u0900-\\u097F]/.test(msg);\nconst odia = /[\\u0B00-\\u0B7F]/.test(msg);\nconst d = $getWorkflowStaticData(\u0027global\u0027);\nd.notes = d.notes || [];\nd.tasks = d.tasks || [];\nd.pending = d.pending || [];\nd.nextId = d.nextId || 1;\nd.nextTask = d.nextTask || 1;\nd.away = d.away || false;\nd.awayLog = d.awayLog || [];\nd.policy = d.policy || { note: \u0027auto\u0027, send: \u0027ask\u0027, delete: \u0027ask\u0027, money: \u0027never\u0027 };\nif (!d.policy.task) d.policy.task = \u0027auto\u0027;\n\nconst log = (t) =\u003e { if (d.away) d.awayLog.push(t); };\nconst out = (reply) =\u003e [{ json: { handled: true, reply } }];\nconst run = (kind, text) =\u003e {\n  if (kind === \u0027note\u0027) { d.notes.push(text); return \u0027Saved note: \u0027 + text; }\n  if (kind === \u0027task\u0027) { const id = d.nextTask++; d.tasks.push({ id, text, done: false }); return \u0027Task #\u0027 + id + \u0027 added: \u0027 + text; }\n  return \u0027Done (placeholder, no real action yet): \u0027 + kind + \u0027 - \u0027 + text;\n};\nconst act = (kind, text) =\u003e {\n  const level = d.policy[kind];\n  if (level === \u0027never\u0027) { log(\u0027Blocked \u0027 + kind + \u0027: \u0027 + text); return out(\u0027Blocked: \u0027 + kind + \u0027 actions are set to never.\u0027); }\n  if (level === \u0027ask\u0027) {\n    const id = d.nextId++;\n    d.pending.push({ id, kind, text });\n    log(\u0027Waiting for your approval #\u0027 + id + \u0027: \u0027 + kind + \u0027 - \u0027 + text);\n    return out(\u0027Needs your approval #\u0027 + id + \u0027: \u0027 + kind + \u0027 - \u0027 + text + \u0027. Reply: approve \u0027 + id + \u0027 or reject \u0027 + id);\n  }\n  log(\u0027Did \u0027 + kind + \u0027: \u0027 + text);\n  return out(run(kind, text));\n};\nconst listTasks = () =\u003e {\n  const o = d.tasks.filter(t =\u003e !t.done);\n  if (!o.length) return hindi ? \u0027??? ??? ??? ???? ???? ???\u0027 : \u0027You have no open tasks.\u0027;\n  return (hindi ? \u0027???? ???: \u0027 : \u0027Your open tasks: \u0027) + o.map(t =\u003e \u0027#\u0027 + t.id + \u0027 \u0027 + t.text).join(\u0027; \u0027);\n};\nconst emailNote = hindi ? \u0027???? ??? ????? ???? ???\u0027 : \u0027Email is not connected yet.\u0027;\nconst asksEmail = /email|mail|????|???/.test(m);\n\nconst first = m.split(\u0027 \u0027)[0];\nconst rest = msg.split(\u0027 \u0027).slice(1).join(\u0027 \u0027);\n\nif (m.startsWith(\u0027set policy \u0027)) {\n  const p = m.split(\u0027 \u0027);\n  if (d.policy[p[2]] !== undefined \u0026\u0026 [\u0027auto\u0027, \u0027ask\u0027, \u0027never\u0027].includes(p[3])) { d.policy[p[2]] = p[3]; return out(\u0027Policy updated: \u0027 + p[2] + \u0027 is now \u0027 + p[3]); }\n  return out(\u0027Use: set policy note|task|send|delete|money auto|ask|never\u0027);\n}\nif (m === \u0027show policy\u0027) return out(\u0027Policy: \u0027 + JSON.stringify(d.policy));\n\nif (m === \u0027away on\u0027) {\n  d.away = true;\n  d.awayLog = [];\n  return out(\u0027Away mode is ON. I will do auto actions, queue the rest for your approval, keep money blocked, and log everything.\u0027);\n}\nif (m === \u0027away status\u0027) return out(\u0027Away mode is \u0027 + (d.away ? \u0027ON\u0027 : \u0027OFF\u0027) + \u0027.\u0027);\nif (m === \u0027summary\u0027 || m === \u0027away off\u0027) {\n  const items = d.awayLog.length ? d.awayLog.join(\u0027 | \u0027) : \u0027Nothing happened.\u0027;\n  const waiting = d.pending.length ? \u0027 Still waiting for approval: \u0027 + d.pending.map(x =\u003e \u0027#\u0027 + x.id + \u0027 \u0027 + x.kind + \u0027 - \u0027 + x.text).join(\u0027 | \u0027) : \u0027\u0027;\n  const wasOff = m === \u0027away off\u0027;\n  if (wasOff) { d.away = false; d.awayLog = []; }\n  return out((wasOff ? \u0027Welcome back, away mode is OFF. \u0027 : \u0027\u0027) + \u0027While you were away: \u0027 + items + waiting);\n}\n\nif (m === \u0027pending\u0027) return out(d.pending.length ? d.pending.map(x =\u003e \u0027#\u0027 + x.id + \u0027 \u0027 + x.kind + \u0027 - \u0027 + x.text).join(\u0027 | \u0027) : \u0027Nothing pending.\u0027);\nif (first === \u0027approve\u0027 || first === \u0027reject\u0027) {\n  const id = parseInt(m.split(\u0027 \u0027)[1]);\n  const i = d.pending.findIndex(x =\u003e x.id === id);\n  if (i \u003c 0) return out(\u0027No pending item #\u0027 + id);\n  const item = d.pending.splice(i, 1)[0];\n  return out(first === \u0027approve\u0027 ? run(item.kind, item.text) : \u0027Rejected #\u0027 + id);\n}\nif (m.startsWith(\u0027show notes\u0027) || m.startsWith(\u0027what do you remember\u0027)) return out(d.notes.length ? d.notes.join(\u0027 | \u0027) : \u0027No notes yet.\u0027);\nif (m.startsWith(\u0027add task \u0027)) return act(\u0027task\u0027, msg.slice(9).trim());\nif ((first === \u0027done\u0027 || first === \u0027complete\u0027) \u0026\u0026 /^\\d+$/.test(m.split(\u0027 \u0027)[1] || \u0027\u0027)) {\n  const t = d.tasks.find(x =\u003e x.id === parseInt(m.split(\u0027 \u0027)[1]));\n  if (!t) return out(\u0027No task with that number.\u0027);\n  t.done = true;\n  return out(\u0027Marked done: \u0027 + t.text);\n}\nif ([\u0027pay\u0027, \u0027transfer\u0027, \u0027payment\u0027].includes(first) || m.includes(\u0027send money\u0027)) return act(\u0027money\u0027, msg);\nif (first === \u0027remember\u0027 || first === \u0027note\u0027) return act(\u0027note\u0027, rest);\nif (first === \u0027send\u0027 || first === \u0027message\u0027 || first === \u0027text\u0027) return act(\u0027send\u0027, rest);\nif (first === \u0027delete\u0027 || first === \u0027remove\u0027) return act(\u0027delete\u0027, rest);\n\nconst asksTasks = m === \u0027tasks\u0027 || m.includes(\u0027my tasks\u0027) || m.includes(\"today\u0027s work\") || m.includes(\u0027what is my work\u0027) || m.includes(\u0027todo\u0027) || m.includes(\u0027to do list\u0027) || /???|?????|?????/.test(msg);\nif (asksTasks) return out(listTasks() + (asksEmail ? \u0027 \u0027 + emailNote : \u0027\u0027));\nif (asksEmail) return out(emailNote);\n\nlog(\u0027Chat: \u0027 + msg);\nconst mem = d.notes.length ? \u0027 What you know about the owner: \u0027 + d.notes.join(\u0027; \u0027) + \u0027.\u0027 : \u0027\u0027;\nconst lang = hindi ? \u0027 The owner wrote in Hindi. Reply only in Hindi, in Devanagari script.\u0027 : (odia ? \u0027 The owner wrote in Odia. Reply only in Odia.\u0027 : \u0027 Reply in English.\u0027);\nconst limits = \u0027 You cannot read email, the calendar or the internet, and you must never pretend you did. If asked, say what you can do: notes, tasks, and approvals.\u0027;\nreturn [{ json: { handled: false, message: msg, system: \u0027You are a helpful personal assistant to your owner. Keep replies short and natural.\u0027 + lang + limits + mem } }];" },
+      "name": "Route",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "leftValue": "", "typeValidation": "strict" },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.handled }}",
+              "rightValue": "",
+              "operator": { "type": "boolean", "operation": "true", "singleValue": true }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Handled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [480, 0]
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ { reply: $json.reply } }}", "options": {} },
+      "name": "Respond handled",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [740, -100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:11434/api/chat",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'qwen2.5:7b', stream: false, messages: [ { role: 'system', content: $json.system }, { role: 'user', content: $json.message } ] }) }}",
+        "options": { "timeout": 120000 }
+      },
+      "name": "Ask local model",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [740, 100]
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ { reply: $json.message.content } }}", "options": {} },
+      "name": "Respond model",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 100]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Route", "type": "main", "index": 0 }]] },
+    "Route": { "main": [[{ "node": "Handled?", "type": "main", "index": 0 }]] },
+    "Handled?": {
+      "main": [
+        [{ "node": "Respond handled", "type": "main", "index": 0 }],
+        [{ "node": "Ask local model", "type": "main", "index": 0 }]
+      ]
+    },
+    "Ask local model": { "main": [[{ "node": "Respond model", "type": "main", "index": 0 }]] }
+  }
+}
