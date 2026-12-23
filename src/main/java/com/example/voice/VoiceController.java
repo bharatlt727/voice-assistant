@@ -164,10 +164,10 @@ public class VoiceController {
 
     @PostMapping("/ask")
     public ResponseEntity<byte[]> ask(@RequestBody byte[] json) throws Exception {
-        String msg = mapper.readTree(json).path("message").asText("").trim();
+        String original = mapper.readTree(json).path("message").asText("").trim(); String msg = HindiLayer.command(original);
         try {
             String mailOut = mailCommand(msg);
-            if (mailOut != null) return reply(200, mailOut);
+            if (mailOut != null) return reply(200, HindiLayer.reply(original, mailOut));
         } catch (Exception e) {
             return reply(200, "Email problem: " + e.getMessage());
         }
@@ -175,11 +175,11 @@ public class VoiceController {
                 .uri(URI.create(AGENT_URL))
                 .timeout(Duration.ofSeconds(180))
                 .header("Content-Type", "application/json; charset=utf-8")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(json))
+                .POST(HttpRequest.BodyPublishers.ofString("{\"message\":" + mapper.writeValueAsString(msg) + "}", java.nio.charset.StandardCharsets.UTF_8))
                 .build();
         HttpResponse<byte[]> res = http.send(req, HttpResponse.BodyHandlers.ofByteArray());
         return ResponseEntity.status(res.statusCode())
                 .contentType(MediaType.parseMediaType("application/json;charset=UTF-8"))
-                .body(res.body());
+                .body(HindiLayer.responseBody(mapper, original, res.body()));
     }
 }
